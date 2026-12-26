@@ -1800,7 +1800,7 @@
             <button type="button" class="seg-btn" id="modeLiveBtn" aria-pressed="false">Gemini Live</button>
           </div>
           <div id="liveKeyBox" class="hidden" style="margin-top:10px;">
-            <label for="geminiKeyInput" class="rail-section-label">Gemini API Key（僅存於本次記憶體）</label>
+            <label for="geminiKeyInput" class="rail-section-label">Gemini API Key（Apps Script 版已綁定可留空）</label>
             <input type="password" id="geminiKeyInput" class="dt-input" placeholder="貼上 AIza... 金鑰（選填）" autocomplete="off" />
             <p style="font-size:12px; color:var(--dt-muted); margin-top:6px;">若未填入或呼叫失敗，系統會自動退回離線展示引擎並提示狀態。</p>
           </div>
@@ -1852,6 +1852,13 @@
 
         <button type="button" class="btn btn-primary" id="runAgentBtn" style="width:100%;">執行四節點分析</button>
         <div class="status-line" id="agentStatusLine" role="status" aria-live="polite">就緒，等待執行分析。</div>
+        <div style="margin-top:16px; border-top:1px solid var(--dt-border,#ddd); padding-top:14px;">
+          <span class="rail-section-label">自動化巡檢（免人工輸入）</span>
+          <p style="font-size:12px; color:var(--dt-muted); margin:6px 0;">開啟後系統自動抓取新評論串流，逐則自動分類分級、產出回覆草稿並排入審核佇列；L3 自動跳主管警示。人只做最後核准。</p>
+          <button type="button" class="btn btn-secondary" id="autoPatrolBtn" style="width:100%;">▶ 啟動自動巡檢</button>
+          <div class="status-line" id="autoPatrolStatus" style="margin-top:8px;">自動巡檢未啟動。</div>
+          <div id="autoQueue" style="margin-top:10px; display:grid; gap:8px;"></div>
+        </div>
       </aside>
 
       <!-- Right Analysis Canvas -->
@@ -2859,13 +2866,22 @@
 
         const pipelinePromise = animatePipeline();
 
-        if (state.agentMode === 'live' && liveKey) {
+        if (state.agentMode === 'live' && (liveKey || (window.google && google.script && google.script.run))) {
           try {
-            result = await callGeminiLive(text, platform, brand, liveKey);
+            if (liveKey) {
+              result = await callGeminiLive(text, platform, brand, liveKey);
+            } else {
+              result = await new Promise((resolve, reject) => {
+                google.script.run
+                  .withSuccessHandler(v => { try { resolve(JSON.parse(v)); } catch(e) { reject(e); } })
+                  .withFailureHandler(reject)
+                  .analyzeWithGemini(text, platform, brand);
+              });
+            }
             engineLabel = 'Gemini Live API';
           } catch (err) {
             result = offlineAnalyze(text, platform, brand);
-            engineLabel = '離線引擎（Live 呼叫失敗已自動退回）';
+            engineLabel = '離線引擎（Live 失敗：' + (err && err.message ? err.message : err) + '）';
           }
         } else {
           result = offlineAnalyze(text, platform, brand);
@@ -3162,6 +3178,40 @@
         init();
       }
     })();
-  </script>
+  
+      // ===== 自動化巡檢：串流進來 -> 自動分級 -> 草稿佇列 -> 人只核准 =====
+      const autoFeed = [
+        {platform:'Threads', text:'新品喝起來跟廣告差好多，份量縮水還破百，真的盤'},
+        {platform:'Google 評論', text:'點微糖做成全糖，冰塊也錯，等了二十分鐘'},
+        {platform:'Threads', text:'吸管口有黑色塑膠碎屑，已經拍照留證，準備通報衛生局'},
+        {platform:'Dcard', text:'聯名果茶超清爽，這週已經回購三次，推薦'},
+        {platform:'PTT', text:'店員態度很差，排隊動線亂，漏單還不道歉'},
+        {platform:'Google 評論', text:'珍珠沒煮透硬硬的，甜度也不對'}
+      ];
+      let autoTimer=null, autoIdx=0, autoCount=0, autoL3=0;
+      function autoTick(){
+        const item=autoFeed[autoIdx % autoFeed.length]; autoIdx++; autoCount++;
+        const brand=($('#agentBrand')||{}).value || '品牌 A';
+        const r=offlineAnalyze(item.text, item.platform, brand);
+        if(r.risk_level==='L3') autoL3++;
+        const q=$('#autoQueue'); if(!q) return;
+        const div=document.createElement('div');
+        div.style.cssText='border:1px solid var(--dt-border,#ddd);border-radius:10px;padding:10px;font-size:13px;';
+        div.innerHTML='<b>'+r.risk_level+'</b> · '+item.platform+' · 風險 '+r.spread_risk_score+'/100<br>'+item.text+'<br><span style="color:var(--dt-muted)">'+r.headline+'</span><br><button type="button" class="btn btn-secondary btn-sm" style="margin-top:6px;">核准送出回覆</button> <button type="button" class="btn btn-secondary btn-sm" style="margin-top:6px;">略過</button>';
+        const btns=div.querySelectorAll('button');
+        btns[0].addEventListener('click',()=>{div.style.opacity=.55;btns[0].textContent='已核准送出 ✓';btns[0].disabled=true;btns[1].disabled=true;});
+        btns[1].addEventListener('click',()=>{div.remove();});
+        q.prepend(div);
+        while(q.children.length>5) q.lastChild.remove();
+        const st=$('#autoPatrolStatus');
+        if(st) st.textContent='自動巡檢中：已自動處理 '+autoCount+' 則，其中 L3 警示 '+autoL3+' 則，等待人工核准 '+q.children.length+' 則。';
+        if(r.risk_level==='L3' && window.Notification && Notification.permission==='granted'){ new Notification('PulseTable L3 警示',{body:r.headline}); }
+      }
+      const autoBtn=$('#autoPatrolBtn');
+      if(autoBtn){ autoBtn.addEventListener('click',()=>{
+        if(autoTimer){ clearInterval(autoTimer); autoTimer=null; autoBtn.textContent='▶ 啟動自動巡檢'; const st=$('#autoPatrolStatus'); if(st) st.textContent='自動巡檢已停止，共自動處理 '+autoCount+' 則。'; }
+        else { if(window.Notification && Notification.permission==='default') Notification.requestPermission(); autoTick(); autoTimer=setInterval(autoTick,6000); autoBtn.textContent='⏸ 停止自動巡檢'; }
+      }); }
+</script>
 </body>
 </html>
