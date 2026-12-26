@@ -3177,8 +3177,6 @@
       } else {
         init();
       }
-    })();
-  
       // ===== 自動化巡檢：串流進來 -> 自動分級 -> 草稿佇列 -> 人只核准 =====
       const autoFeed = [
         {platform:'Threads', text:'新品喝起來跟廣告差好多，份量縮水還破百，真的盤'},
@@ -3212,6 +3210,8 @@
         if(autoTimer){ clearInterval(autoTimer); autoTimer=null; autoBtn.textContent='▶ 啟動自動巡檢'; const st=$('#autoPatrolStatus'); if(st) st.textContent='自動巡檢已停止，共自動處理 '+autoCount+' 則。'; }
         else { if(window.Notification && Notification.permission==='default') Notification.requestPermission(); autoTick(); autoTimer=setInterval(autoTick,6000); autoBtn.textContent='⏸ 停止自動巡檢'; }
       }); }
+    })();
+  
 </script>
 </body>
 </html>
